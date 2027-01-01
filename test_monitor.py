@@ -113,6 +113,71 @@ class Monitor(unittest.TestCase):
         self.create()
         self.assertEqual(self.client.post("/api/monitors",headers=self.auth,json=self.body).status_code,409)
 
+    def test_incident_recovery_before_delivery(self):
+        with patch.dict(os.environ,DESK_URL="http://127.0.0.1:8110",DESK_KEY="a"*64):
+            row=self.create(desk=True)
+            at=main.now()-500
+            for i in range(3):
+                main.record(row,(False,"HTTP 503",None,20),at+60*i)
+            with patch.object(main.notifications,"desk",side_effect=OSError()) as send:
+                asyncio.run(main.deliver_desk())
+                opening=send.call_args.args[0]
+                self.assertIsNone(opening["recovered"])
+                self.assertNotIn("target",opening)
+            main.initialize()
+            self.assertEqual(self.client.delete("/api/monitors/1",headers=self.auth).status_code,409)
+            main.record(row,(True,"HTTP 200",None,10),at+180)
+            with patch.object(main.notifications,"desk",return_value=42) as send:
+                asyncio.run(main.deliver_desk())
+                asyncio.run(main.deliver_desk())
+                send.assert_called_once_with({**opening,"recovered":at+180})
+            self.assertEqual([x["ticket"] for x in main.dashboard()["events"]],[42,42])
+            self.assertNotIn("ticket",self.client.get("/api/status").text)
+            self.assertNotIn("a"*64,self.client.get("/api/dashboard",headers=self.auth).text)
+            self.client.delete("/api/monitors/1",headers=self.auth).raise_for_status()
+
+    def test_explicit_abandon(self):
+        with patch.dict(os.environ,DESK_URL="http://127.0.0.1:8110",DESK_KEY="a"*64):
+            row=self.create(desk=True,threshold=1)
+            main.record(row,(False,"HTTP 503",None,20),main.now())
+        path="/api/monitors/1"
+        self.assertEqual(self.client.delete(path,headers=self.auth).status_code,409)
+        self.assertEqual(self.client.delete(path+"?abandon=true").status_code,401)
+        self.client.delete(path+"?abandon=true",headers=self.auth).raise_for_status()
+        with main.database() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM incidents").fetchone())
+
+    def test_alert_test_and_retry(self):
+        path="/api/notifications/test/Email"
+        self.assertEqual(self.client.post(path).status_code,401)
+        with patch.object(main.notifications,"channels",return_value=["Email"]):
+            with patch.object(main.notifications,"send") as send:
+                self.client.post(path,headers=self.auth).raise_for_status()
+                send.assert_called_once()
+            row=self.create(threshold=1)
+            main.record(row,(False,"Error",None,0),main.now())
+            with main.database(True) as db:
+                db.execute("UPDATE deliveries SET attempts=5")
+            self.assertEqual(main.dashboard()["failed"],1)
+            self.assertEqual(self.client.post("/api/notifications/retry",headers=self.auth).json()["count"],1)
+            self.assertEqual(main.dashboard()["failed"],0)
+
+    def test_maintenance(self):
+        self.create(threshold=1,public=True)
+        at=main.now()+300
+        path="/api/monitors/1/maintenance"
+        self.client.put(path,json=dict(start=at,end=at+60),headers=self.auth).raise_for_status()
+        with main.database() as db:
+            row=main.lookup(db,1)
+        main.record(row,(False,"Error",None,0),at)
+        with patch.object(main,"now",return_value=at+10):
+            self.assertEqual(main.dashboard()["items"][0]["status"],"paused")
+            self.assertFalse(main.dashboard()["events"])
+        main.record(row,(False,"Error",None,0),at+60)
+        self.assertEqual(len(main.dashboard()["events"]),1)
+        self.assertNotIn("window_start",self.client.get("/api/status").text)
+        self.assertEqual(self.client.put(path,json=dict(start=at,end=at),headers=self.auth).status_code,422)
+
     def test_manifest(self):
         self.assertEqual(self.client.get("/.well-known/bazaltix.json").json()["id"],"monitor")
         self.assertEqual(self.client.get("/api/health").json()["version"],main.VERSION)

@@ -21,7 +21,7 @@ import checks
 import hub_login
 import notifications
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 ROOT=Path(__file__).parent
 DB=ROOT/"data/monitor.sqlite"
 PASSWORD=os.getenv("ADMIN_PASSWORD","")
@@ -61,16 +61,26 @@ def initialize():
         CREATE TABLE IF NOT EXISTS events(
           id INTEGER PRIMARY KEY, service INTEGER REFERENCES monitors ON DELETE CASCADE,
           at INTEGER, kind TEXT, detail TEXT);
+        CREATE TABLE IF NOT EXISTS incidents(
+          incident TEXT PRIMARY KEY, mid INTEGER REFERENCES monitors ON DELETE CASCADE,
+          service TEXT, started INTEGER, recovered INTEGER, destination TEXT, ticket INTEGER,
+          due INTEGER, attempts INTEGER DEFAULT 0, opened INTEGER, closed INTEGER);
+        CREATE INDEX IF NOT EXISTS incident_service ON incidents(mid,recovered);
         CREATE TABLE IF NOT EXISTS deliveries(
           event INTEGER REFERENCES events ON DELETE CASCADE, channel TEXT,
           attempts INTEGER DEFAULT 0, due INTEGER, PRIMARY KEY(event,channel));
         """)
+        columns={r["name"] for r in db.execute("PRAGMA table_info(monitors)")}
+        for column in ("desk","window_start","window_end"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE monitors ADD COLUMN {column} INTEGER DEFAULT 0")
 
 
 def event(db,mid,at,kind,detail):
     eid=db.execute("INSERT INTO events(service,at,kind,detail) VALUES(?,?,?,?)",(mid,at,kind,detail)).lastrowid
     db.executemany("INSERT INTO deliveries(event,channel,due) VALUES(?,?,?)",
                    [(eid,c,at) for c in notifications.channels()])
+    return eid
 
 
 def record(row,result,at):
@@ -78,7 +88,7 @@ def record(row,result,at):
     mid=row["id"]
     with database(True) as db:
         m=db.execute("SELECT * FROM monitors WHERE id=? AND revision=?",(mid,row["revision"])).fetchone()
-        if not m or m["pause"]>at:
+        if not m or m["pause"]>at or m["window_start"]<=at<m["window_end"]:
             return
         db.execute("INSERT INTO samples(service,at,ok,ms,detail) VALUES(?,?,?,?,?)",(mid,at,ok,ms,detail))
         failures=0 if ok else m["failures"]+1
@@ -86,11 +96,16 @@ def record(row,result,at):
         down=m["down"]
         if not down and failures>=m["threshold"]:
             down=1
-            event(db,mid,at,"down",f"Сервис недоступен · {detail}")
+            eid=event(db,mid,at,"down",f"Сервис недоступен · {detail}")
+            if m["desk"] and notifications.desk_url():
+                db.execute("""INSERT INTO incidents(incident,mid,service,started,destination,due,opened)
+                           VALUES(?,?,?,?,?,?,?)""",(secrets.token_hex(16),mid,m["name"],first,notifications.desk_url(),at,eid))
         elif down and ok:
             down=0
             elapsed=max(0,at-m["first_fail"])
-            event(db,mid,at,"up",f"Доступ восстановлен · простой {elapsed//60} мин {elapsed%60} с")
+            eid=event(db,mid,at,"up",f"Доступ восстановлен · простой {elapsed//60} мин {elapsed%60} с")
+            db.execute("""UPDATE incidents SET recovered=?,closed=?,due=?,attempts=0
+                        WHERE mid=? AND recovered IS NULL""",(max(at,m["first_fail"]),eid,at,mid))
         warned=m["warned"]
         if expires and expires-at<=14*86400 and warned!=expires:
             event(db,mid,at,"tls","Сертификат истекает "+time.strftime("%d.%m.%Y",time.gmtime(expires)))
@@ -118,10 +133,13 @@ async def scheduler():
             if at>=cleanup:
                 with database(True) as db:
                     db.execute("DELETE FROM samples WHERE at<?",(at-30*86400,))
-                    db.execute("DELETE FROM events WHERE at<?",(at-90*86400,))
+                    db.execute("DELETE FROM incidents WHERE recovered<? AND due IS NULL",(at-90*86400,))
+                    db.execute("DELETE FROM events WHERE at<? AND id NOT IN (SELECT opened FROM incidents UNION SELECT closed FROM incidents WHERE closed IS NOT NULL)",(at-90*86400,))
                 cleanup=at+3600
             with database() as db:
-                rows=db.execute("SELECT * FROM monitors WHERE due<=? AND pause<=? ORDER BY due,id LIMIT 8",(at,at)).fetchall()
+                rows=db.execute("""SELECT * FROM monitors WHERE due<=? AND pause<=?
+                                AND NOT(window_start<=? AND window_end>?) ORDER BY due,id LIMIT 8""",
+                                (at,at,at,at)).fetchall()
             await asyncio.gather(*(run(row) for row in rows))
         except Exception:
             logging.error("Check cycle failed")
@@ -151,10 +169,31 @@ async def deliver():
             db.execute("DELETE FROM deliveries WHERE event=? AND channel=?",args)
 
 
+async def deliver_desk():
+    with database() as db:
+        job=db.execute("""SELECT * FROM incidents WHERE due<=? AND attempts<5
+                        AND due IS NOT NULL AND destination=? ORDER BY due,rowid LIMIT 1""",
+                       (now(),notifications.desk_url())).fetchone()
+    if not job:
+        return
+    payload={k:job[k] for k in ("incident","service","started","recovered")}
+    match=(job["incident"],job["recovered"])
+    try:
+        ticket=await asyncio.to_thread(notifications.desk,payload)
+    except Exception:
+        with database(True) as db:
+            db.execute("""UPDATE incidents SET attempts=attempts+1,due=?
+                       WHERE incident=? AND recovered IS ?""",(now()+60*2**job["attempts"],*match))
+    else:
+        with database(True) as db:
+            db.execute("""UPDATE incidents SET ticket=?,due=NULL,attempts=0
+                       WHERE incident=? AND recovered IS ?""",(ticket,*match))
+
+
 async def sender():
     while True:
         try:
-            await deliver()
+            await asyncio.gather(deliver(),deliver_desk())
         except sqlite3.Error:
             logging.error("Notification queue unavailable")
         await asyncio.sleep(2)
@@ -211,7 +250,7 @@ def health():
 @app.get("/.well-known/bazaltix.json")
 def manifest():
     return dict(id="monitor",name="Bazaltix Monitor",spec="1.0",version=VERSION,
-                api=["monitor.status.v1"],accepts=[],publishes=[])
+                api=["monitor.status.v1"],accepts=[],publishes=["monitor.incident.v1"])
 
 
 def issue(account,ttl):
@@ -258,6 +297,46 @@ def logout(key=Depends(admin)):
     return {}
 
 
+@app.post("/api/notifications/test/{channel}")
+async def test_notification(channel:Literal["Desk","Telegram","Email"],key=Depends(admin)):
+    try:
+        if channel=="Desk":
+            await asyncio.to_thread(notifications.desk)
+        elif channel in notifications.channels():
+            await asyncio.to_thread(notifications.send,channel,"Bazaltix Monitor · Проверка уведомлений")
+        else:
+            raise ValueError()
+    except Exception:
+        raise HTTPException(502,"Проверьте настройки канала и доступность получателя") from None
+    return {"ok":True}
+
+
+@app.post("/api/notifications/retry")
+def retry(key=Depends(admin)):
+    with database(True) as db:
+        count=db.execute("UPDATE deliveries SET attempts=0,due=? WHERE attempts>=5",(now(),)).rowcount
+        count+=db.execute("UPDATE incidents SET attempts=0,due=? WHERE attempts>=5 AND destination=?",
+                          (now(),notifications.desk_url())).rowcount
+    return {"count":count}
+
+
+class Maintenance(BaseModel):
+    start:int=Field(ge=0,le=32503680000)
+    end:int=Field(ge=0,le=32503680000)
+
+
+@app.put("/api/monitors/{mid}/maintenance")
+def maintenance(mid:int,body:Maintenance,key=Depends(admin)):
+    at=now()
+    if (body.start or body.end) and not (at<body.start<body.end and body.end-body.start<=7*86400):
+        raise HTTPException(422,"Выберите будущий интервал до семи суток")
+    with database(True) as db:
+        lookup(db,mid)
+        db.execute("UPDATE monitors SET window_start=?,window_end=?,revision=revision+1 WHERE id=?",
+                   (body.start,body.end,mid))
+    return {}
+
+
 class Monitor(BaseModel):
     model_config=ConfigDict(extra="forbid",str_strip_whitespace=True)
     name:str=Field(min_length=1,max_length=80,pattern=r"^[^\x00-\x1f]+$")
@@ -266,6 +345,7 @@ class Monitor(BaseModel):
     interval:Literal[60,300,900]=60
     threshold:int=Field(default=3,ge=1,le=10)
     public:bool=False
+    desk:bool=False
 
 
 def lookup(db,mid):
@@ -284,8 +364,8 @@ def create(body:Monitor,key=Depends(admin)):
     with database(True) as db:
         if db.execute("SELECT count(*) FROM monitors").fetchone()[0]>=100:
             raise HTTPException(409,"Достигнут лимит в 100 проверок")
-        cur=db.execute("""INSERT OR IGNORE INTO monitors(name,kind,target,interval,threshold,public)
-                          VALUES(:name,:kind,:target,:interval,:threshold,:public)""",body.model_dump())
+        cur=db.execute("""INSERT OR IGNORE INTO monitors(name,kind,target,interval,threshold,public,desk)
+                          VALUES(:name,:kind,:target,:interval,:threshold,:public,:desk)""",body.model_dump())
         if not cur.rowcount:
             raise HTTPException(409,"Адрес уже добавлен")
         return {"id":cur.lastrowid}
@@ -296,6 +376,7 @@ class Settings(BaseModel):
     interval:Literal[60,300,900]
     threshold:int=Field(ge=1,le=10)
     public:bool
+    desk:bool=False
 
 
 @app.put("/api/monitors/{mid}")
@@ -303,14 +384,16 @@ def edit(mid:int,body:Settings,key=Depends(admin)):
     with database(True) as db:
         lookup(db,mid)
         db.execute("""UPDATE monitors SET name=:name,interval=:interval,threshold=:threshold,
-            public=:public,revision=revision+1,due=0 WHERE id=:id""",dict(body.model_dump(),id=mid))
+            public=:public,desk=:desk,revision=revision+1,due=0 WHERE id=:id""",dict(body.model_dump(),id=mid))
     return {}
 
 
 @app.delete("/api/monitors/{mid}")
-def remove(mid:int,key=Depends(admin)):
+def remove(mid:int,abandon:bool=False,key=Depends(admin)):
     with database(True) as db:
         lookup(db,mid)
+        if not abandon and db.execute("SELECT 1 FROM incidents WHERE mid=? AND (recovered IS NULL OR due IS NOT NULL)",(mid,)).fetchone():
+            raise HTTPException(409,"Сначала дождитесь восстановления сервиса и доставки событий в Desk")
         db.execute("DELETE FROM monitors WHERE id=?",(mid,))
     return {}
 
@@ -333,7 +416,7 @@ def snapshot(public):
         for m in db.execute("SELECT * FROM monitors WHERE public=1 OR ? ORDER BY id DESC",(not public,)):
             samples=db.execute("SELECT at,ok,ms,detail FROM samples WHERE service=? ORDER BY at DESC,id DESC LIMIT 60",(m["id"],)).fetchall()
             stats=db.execute("SELECT count(*),sum(ok) FROM samples WHERE service=? AND at>=?",(m["id"],at-86400)).fetchone()
-            status=("paused" if m["pause"]>at else "unknown" if not samples or at-samples[0]["at"]>m["interval"]*2+30
+            status=("paused" if m["pause"]>at or m["window_start"]<=at<m["window_end"] else "unknown" if not samples or at-samples[0]["at"]>m["interval"]*2+30
                     else "down" if m["down"] else "warning" if m["failures"] else "up")
             rows.append(dict(name=m["name"],status=status,uptime=round(stats[1]*100/stats[0],2) if stats[0] else None,
                              last=samples[0]["at"] if samples else None,
@@ -341,10 +424,14 @@ def snapshot(public):
                              **({} if public else {k:m[k] for k in m.keys() if k!="name"})))
         if public:
             return dict(items=rows,time=at)
-        events=db.execute("""SELECT m.name,e.at,e.kind,e.detail FROM events e JOIN monitors m ON e.service=m.id
-                            ORDER BY e.id DESC LIMIT 100""")
+        events=db.execute("""SELECT m.name,e.at,e.kind,e.detail,i.ticket,i.due,i.attempts,
+                            CASE WHEN i.destination=? THEN i.destination END AS desk
+                            FROM events e JOIN monitors m ON e.service=m.id
+                            LEFT JOIN incidents i ON i.mid=m.id AND (i.opened=e.id OR i.closed=e.id)
+                            ORDER BY e.id DESC LIMIT 100""",(notifications.desk_url(),))
         return dict(items=rows,time=at,version=VERSION,events=list(map(dict,events)),channels=notifications.channels(),
-                    failed=db.execute("SELECT COUNT(*) FROM deliveries WHERE attempts>=5").fetchone()[0])
+                    desk=bool(notifications.desk_url()),
+                    failed=db.execute("SELECT (SELECT COUNT(*) FROM deliveries WHERE attempts>=5)+(SELECT COUNT(*) FROM incidents WHERE attempts>=5)").fetchone()[0])
 
 
 @app.get("/api/dashboard")

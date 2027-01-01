@@ -1,5 +1,7 @@
 # Bazaltix Monitor · Roadmap
 
+0.2.0 · Окна обслуживания, проверка уведомлений, повтор доставки и связь с Desk.
+
 [README](README.md) · [English](#english) · [Bazaltix](https://github.com/pvtarget-glitch/Bazaltix-Foundation/blob/main/CATALOG.md)
 
 ## 0.1.0
@@ -10,13 +12,18 @@
 - [x] Пауза, журнал, очередь Telegram и SMTP с повторами.
 - [x] Локальные тесты отказа, восстановления и изоляции публичных данных.
 
+## 0.2.0
+
+- [x] Тестовая отправка уведомлений и ручной повтор доставки.
+- [x] Обслуживание по расписанию с учётом часового пояса.
+- [x] Опциональное создание обращения в Desk при длительном сбое.
+
 ## Дальше
 
-- [ ] Тестовая отправка уведомлений и ручной повтор доставки.
-- [ ] Обслуживание по расписанию с учётом часового пояса.
 - [ ] Группы сервисов на странице статуса.
-- [ ] Опциональное создание обращения в Desk при длительном сбое.
 
 ## English
 
-The 0.1.0 preview covers standalone setup, HTTP(S), TCP, DNS, TLS expiry, incident thresholds, maintenance pauses and alert queues. Next candidates include channel testing, scheduled maintenance, status groups and optional Desk integration.
+Monitor 0.2.0 adds local-time maintenance windows, channel tests, retries and opt-in Desk tickets. Pair with Desk 0.6.0 via Hub 0.12.1 or set matching DESK_KEY and MONITOR_KEY plus DESK_URL in Monitor. Test the connection and enable routing per check.
+
+The 0.1.0 preview covers standalone setup, HTTP(S), TCP, DNS, TLS expiry, incident thresholds, maintenance pauses and alert queues. Status groups are planned.

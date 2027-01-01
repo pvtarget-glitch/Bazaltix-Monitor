@@ -32,7 +32,7 @@ async function api(path,method='GET',body){
   if(!r.ok){
     if(r.status===401&&token&&!publicView){sessionStorage.removeItem('monitor');location.reload()}
     const e=await r.json().catch(()=>({}))
-    throw Error(typeof e.detail==='string'?e.detail:'Проверьте введённые данные')
+    throw Object.assign(Error(typeof e.detail==='string'?e.detail:'Проверьте введённые данные'),{status:r.status})
   }
   return r.json()
 }
@@ -74,7 +74,13 @@ function render(){
   if(tab==='issues'){
     for(const ev of data.events){
       const row=el('div','','row event bz-card')
-      row.append(el('b',ev.name),el('span',ev.detail,ev.kind==='tls'?'warning':ev.kind),el('small',stamp(ev.at),'push'));list.append(row)
+      row.append(el('b',ev.name),el('span',ev.detail,ev.kind==='tls'?'warning':ev.kind),el('small',stamp(ev.at),'push'))
+      if(ev.ticket&&ev.desk){
+        const link=el('a','Desk #'+ev.ticket)
+        link.href=ev.desk+'/#ticket='+ev.ticket;link.target='_blank';link.rel='noopener noreferrer';row.append(link)
+      }
+      if(ev.due!=null)row.append(el('small',!ev.desk?'Изменился адрес Desk':ev.attempts>=5?'Ошибка доставки в Desk':'В очереди Desk'))
+      list.append(row)
     }
     if(!list.children.length)list.append(el('p','Инцидентов и предупреждений пока нет.','empty bz-card'))
     return
@@ -84,7 +90,14 @@ function render(){
     box.append(el('h2','Каналы оповещений'),el('p',data.channels.join(' · ')||'Каналы не настроены'),
       el('p','Укажите TELEGRAM_TOKEN и TELEGRAM_CHAT или настройки SMTP в .env и перезапустите Monitor.'),
       el('p','После заданного числа сбоев придёт одно уведомление. При восстановлении — длительность простоя. Предупреждение TLS приходит за 14 дней до истечения сертификата.'))
-    if(data.failed)box.append(el('p','Не доставлено после пяти попыток · '+data.failed,'danger'))
+    const tests=el('div','','row')
+    for(const c of [...data.channels,...(data.desk?['Desk']:[])])tests.append(button('Проверить '+c,async()=>{
+      await api('notifications/test/'+c,'POST')
+      notify(c==='Desk'?'Desk принял ключ. Обращение не создавалось.':'Тест отправлен · '+c)
+    }))
+    box.append(el('p',data.desk?'Desk настроен. Выберите проверки для автоматического создания обращений.':'Подключите Desk через карту Hub или задайте DESK_URL и DESK_KEY в .env.'),tests)
+    if(data.failed)box.append(el('p','Не доставлено после пяти попыток · '+data.failed,'danger'),
+      button('Повторить отправку',async()=>{const r=await api('notifications/retry','POST');notify('В очереди · '+r.count);await load()}))
     list.append(box);return
   }
   for(const s of items){
@@ -144,10 +157,13 @@ function editor(s={}){
   const label=el('label'),pub=el('input');pub.type='checkbox';pub.checked=!!s.public
   label.append(pub,' Показать название и статистику на странице статуса')
   const submit=el('button','Сохранить','primary')
-  form.append(label,submit)
+  const desk=el('input'),route=el('label')
+  desk.type='checkbox';desk.checked=!!s.desk;desk.disabled=!data.desk&&!s.desk
+  route.append(desk,' Создавать обращение в Desk при сбое и закрывать при восстановлении')
+  form.append(label,route,submit)
   form.onsubmit=async e=>{
     e.preventDefault();submit.disabled=true
-    const body={name:name.value,interval:+interval.value,threshold:+threshold.value,public:pub.checked}
+    const body={name:name.value,interval:+interval.value,threshold:+threshold.value,public:pub.checked,desk:desk.checked}
     try{
       if(s.id)await api('monitors/'+s.id,'PUT',body)
       else await api('monitors','POST',{...body,kind:kind.value,target:target.value})
@@ -184,6 +200,28 @@ function chart(rows){
   })
   return root
 }
+function schedule(s){
+  const form=el('form')
+  const local=t=>{
+    const d=new Date(t*1000)
+    return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)
+  }
+  const start=field(form,'Начало',local(s.window_start>data.time?s.window_start:data.time+3600))
+  const end=field(form,'Окончание',local(s.window_end>data.time?s.window_end:data.time+7200))
+  start.type=end.type='datetime-local'
+  const save=el('button','Запланировать','primary'),url='monitors/'+s.id+'/maintenance'
+  form.append(el('p','Время браузера · '+Intl.DateTimeFormat().resolvedOptions().timeZone+'. Разовый интервал до семи суток. Проверки в этот период пропускаются.'),save)
+  if(s.window_end>data.time)form.append(button('Отменить обслуживание',async()=>{await api(url,'PUT',{start:0,end:0});await done()}))
+  form.onsubmit=async e=>{
+    e.preventDefault();save.disabled=true
+    try{
+      const payload={start:Date.parse(start.value)/1000,end:Date.parse(end.value)/1000}
+      if(local(payload.start)!==start.value||local(payload.end)!==end.value)return notify('Проверьте переход на летнее время')
+      await api(url,'PUT',payload);await done()
+    }finally{save.disabled=false}
+  }
+  modal('Обслуживание · '+s.name,form)
+}
 async function detail(s){
   const url='monitors/'+s.id,last=s.samples.at(-1)
   const period=el('select'),plot=el('div'),tools=el('div','','row')
@@ -195,18 +233,27 @@ async function detail(s){
     plot.replaceChildren(rows.length?chart(rows):el('p','Пока нет измерений'))
     if(rows.length)plot.append(el('small','Средний отклик по интервалам · максимум '+Math.max(...rows.map(r=>r.ms))+' мс · красным отмечены сбои'))
   }
-  tools.append(button('Настроить',()=>editor(s)))
-  if(s.status==='paused')tools.append(button('Возобновить',async()=>{await api(url+'/pause?minutes=0','POST');await done()}))
+  tools.append(button('Настроить',()=>editor(s)),button('Обслуживание по расписанию',()=>schedule(s)))
+  if(s.pause>data.time)tools.append(button('Возобновить',async()=>{await api(url+'/pause?minutes=0','POST');await done()}))
   else{
     const pause=el('select');pause.setAttribute('aria-label','Обслуживание')
     for(const [v,t] of [[30,'30 минут'],[120,'2 часа'],[1440,'24 часа']])pause.append(new Option(t,v))
     tools.append(pause,button('Приостановить',async()=>{await api(url+'/pause?minutes='+pause.value,'POST');await done()}))
   }
   tools.append(button('Удалить',async()=>{
-    if(confirm('Удалить проверку «'+s.name+'» и всю её историю?')){await api(url,'DELETE');await done()}
+    if(!confirm('Удалить проверку «'+s.name+'» и всю её историю?'))return
+    try{await api(url,'DELETE')}
+    catch(e){
+      if(e.status!==409)throw e
+      if(!confirm('Есть незавершённый инцидент. События в очереди будут потеряны. Открытое обращение в Desk придётся закрыть вручную. Всё равно удалить?'))return
+      await api(url+'?abandon=true','DELETE')
+    }
+    await done()
   },'danger'))
   modal(s.name,el('p',s.target),el('span',labels[s.status],'tag '+s.status),
-    el('p',s.status==='paused'?'Пауза до '+stamp(s.pause):[last?.detail,stamp(s.last),'Интервал '+s.interval/60+' мин',s.public?'Публично':'Приватно'].filter(Boolean).join(' · ')),
+    el('p',s.pause>data.time?'Пауза до '+stamp(s.pause):[last?.detail,stamp(s.last),'Интервал '+s.interval/60+' мин',s.public?'Публично':'Приватно'].filter(Boolean).join(' · ')),
+    el('p',s.window_end>data.time?'Обслуживание · '+stamp(s.window_start)+' — '+stamp(s.window_end):''),
+    el('p',s.desk?'Автоматические обращения в Desk включены':''),
     el('p',s.expires?'Сертификат действует до '+stamp(s.expires):''),el('h2','Время отклика'),period,plot,tools)
   await period.onchange()
 }

@@ -58,7 +58,7 @@ async def probe(kind,target):
         authority=f"[{host}]" if ":" in host else host
         if port!=(443 if secure else 80):
             authority+=f":{port}"
-        writer.write(f"GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Bazaltix-Monitor/0.1\r\nConnection: close\r\n\r\n".encode())
+        writer.write(f"GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Bazaltix-Monitor/0.2\r\nConnection: close\r\n\r\n".encode())
         await writer.drain()
         match=re.match(rb"HTTP/1\.[01] ([0-9]{3})\b",await reader.readline())
         if not match:

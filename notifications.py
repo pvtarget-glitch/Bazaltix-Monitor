@@ -36,3 +36,30 @@ def send(channel,text):
         if env.get("SMTP_USER"):
             smtp.login(env["SMTP_USER"],env["SMTP_PASSWORD"])
         smtp.send_message(msg)
+
+
+def desk_url():
+    import re
+    key=os.getenv("DESK_KEY","")
+    base=os.getenv("DESK_URL","").rstrip("/")
+    if not re.fullmatch("[0-9a-f]{64}",key):
+        return ""
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?|http://(?:localhost|127\.0\.0\.1):[0-9]{1,5}",base):
+        return ""
+    return base
+
+
+def desk(payload=None):
+    base=desk_url()
+    if not base:
+        raise ValueError()
+    with httpx.Client(timeout=8,trust_env=False,headers={"X-Monitor-Key":os.environ["DESK_KEY"]}) as client:
+        if payload is None:
+            result=client.get(base+"/api/v1/monitor/check").raise_for_status().json()
+            if result!={"id":"desk","api":"monitor.incident.v1"}:
+                raise ValueError()
+            return
+        result=client.post(base+"/api/v1/monitor/incidents",json=payload).raise_for_status().json()
+        if result.get("incident")!=payload["incident"] or type(result.get("ticket"))!=int or result["ticket"]<1:
+            raise ValueError()
+        return result["ticket"]

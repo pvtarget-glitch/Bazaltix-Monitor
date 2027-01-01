@@ -1,6 +1,6 @@
 # Bazaltix Monitor
 
-**0.1.0 · Предварительная версия** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE)
+**0.2.0 · Предварительная версия** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE)
 
 Локальная панель доступности сервисов. Один контейнер, SQLite и русскоязычный интерфейс. Работает самостоятельно, без облака, Docker Socket и других продуктов Bazaltix.
 
@@ -62,8 +62,22 @@ pip install -r requirements.txt
 python3 -m unittest -q
 ```
 
+## Обслуживание и обращения в Desk
+
+Запланируйте в карточке одно окно обслуживания длительностью до семи дней. Введите начало и конец в часовом поясе браузера. Во время окна измерения приостановлены. В разделе уведомлений можно проверить каналы и вручную повторить доставку после пяти неудачных попыток.
+
+1. Обновите Desk до 0.6.0 и Monitor до 0.2.0 через `git pull --ff-only && ./setup.sh` в каждом каталоге. В Hub 0.12.1 с локальным агентом выберите на карте **+ Соединить → Monitor → Desk → Подключение** и подтвердите.
+2. Без Hub сгенерируйте отдельный ключ командой `openssl rand -hex 32`. Задайте его в .env Desk как MONITOR_KEY и в .env Monitor как DESK_KEY. Укажите в Monitor DESK_URL=http://127.0.0.1:8110 с фактическим портом Desk или HTTPS-адресом без пути. Перезапустите оба приложения через ./setup.sh.
+3. Нажмите **Проверить Desk** в уведомлениях. Тест проверит ключ без создания обращения. Включите **Создавать обращение в Desk** у нужных проверок до начала сбоя.
+
+При достижении порога ошибок в Desk отправляются случайный идентификатор инцидента, название сервиса и время начала. После восстановления передаётся время окончания. Адрес проверки остаётся в Monitor. В журнале появится ссылка на обращение. Очередь переживает перезапуск, повторные запросы сохраняют один номер обращения. Если Desk недоступен до самого восстановления, при доставке появится сразу закрытое обращение.
+
+Выключение опции влияет на будущие инциденты. Дождитесь закрытия текущих обращений перед отключением ключей. Принудительное удаление проверки сбрасывает очередь и может оставить обращение открытым.
+
 ## English
 
-Bazaltix Monitor 0.1.0 is a standalone Linux uptime monitor with a Russian UI. Run ./setup.sh with Docker Compose v2 and OpenSSL. Sign in at http://127.0.0.1:8150 with the generated password. Keep .env private. The container uses host networking and only binds to loopback. Grant access only to trusted administrators.
+Monitor 0.2.0 adds local-time maintenance windows, channel tests, retries and opt-in Desk tickets. Pair with Desk 0.6.0 via Hub 0.12.1 or set matching DESK_KEY and MONITOR_KEY plus DESK_URL in Monitor. Test the connection and enable routing per check.
+
+Bazaltix Monitor 0.2.0 is a standalone Linux uptime monitor with a Russian UI. Run ./setup.sh with Docker Compose v2 and OpenSSL. Sign in at http://127.0.0.1:8150 with the generated password. Keep .env private. The container uses host networking and only binds to loopback. Grant access only to trusted administrators.
 
 Check HTTP(S), TCP or DNS, review latency and incidents, and optionally configure Telegram or TLS email in .env. Samples expire after 30 days and events after 90 days. The unauthenticated /status page shows only explicitly published services. Hub integration is optional.
