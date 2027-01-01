@@ -178,6 +178,18 @@ class Monitor(unittest.TestCase):
         self.assertNotIn("window_start",self.client.get("/api/status").text)
         self.assertEqual(self.client.put(path,json=dict(start=at,end=at),headers=self.auth).status_code,422)
 
+    def test_notify(self):
+        with patch.dict(os.environ,NOTIFY_URL="http://127.0.0.1:8170",NOTIFY_KEY="a"*64),patch.object(main.notifications.httpx,"post") as post:
+            post.return_value.status_code=202
+            row=self.create(threshold=1)
+            main.record(row,(False,"HTTP 503",None,20),main.now())
+            asyncio.run(main.deliver())
+            self.assertEqual(post.call_args.kwargs["json"]["event"],"service.down")
+            self.assertNotIn("private.example",str(post.call_args.kwargs["json"]))
+            self.assertIn("Idempotency-Key",post.call_args.kwargs["headers"])
+            self.client.post("/api/notifications/test/Notify",headers=self.auth,json={}).raise_for_status()
+            self.assertEqual(post.call_args.kwargs["json"]["event"],"service.test")
+
     def test_manifest(self):
         self.assertEqual(self.client.get("/.well-known/bazaltix.json").json()["id"],"monitor")
         self.assertEqual(self.client.get("/api/health").json()["version"],main.VERSION)

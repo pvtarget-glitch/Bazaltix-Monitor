@@ -21,7 +21,7 @@ import checks
 import hub_login
 import notifications
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 ROOT=Path(__file__).parent
 DB=ROOT/"data/monitor.sqlite"
 PASSWORD=os.getenv("ADMIN_PASSWORD","")
@@ -148,7 +148,7 @@ async def scheduler():
 
 async def deliver():
     with database() as db:
-        job=db.execute("""SELECT d.*,e.detail,m.name FROM deliveries d JOIN events e ON d.event=e.id
+        job=db.execute("""SELECT d.*,e.detail,e.at,e.kind,m.name FROM deliveries d JOIN events e ON d.event=e.id
                          JOIN monitors m ON e.service=m.id WHERE d.due<=? AND d.attempts<5
                          AND NOT EXISTS (
                            SELECT 1 FROM deliveries prev JOIN events older ON older.id=prev.event
@@ -159,7 +159,10 @@ async def deliver():
         return
     args=(job["event"],job["channel"])
     try:
-        await asyncio.to_thread(notifications.send,job["channel"],f'Bazaltix Monitor · {job["name"]}\n{job["detail"]}')
+        if job["channel"]=="Notify":
+            await asyncio.to_thread(notifications.notify,job["name"],job["detail"],"service."+job["kind"],f"monitor-{job['at']}-{job['event']}")
+        else:
+            await asyncio.to_thread(notifications.send,job["channel"],f'Bazaltix Monitor · {job["name"]}\n{job["detail"]}')
     except Exception:
         with database(True) as db:
             db.execute("UPDATE deliveries SET attempts=attempts+1,due=? WHERE event=? AND channel=?",
@@ -250,7 +253,7 @@ def health():
 @app.get("/.well-known/bazaltix.json")
 def manifest():
     return dict(id="monitor",name="Bazaltix Monitor",spec="1.0",version=VERSION,
-                api=["monitor.status.v1"],accepts=[],publishes=["monitor.incident.v1"])
+                api=["monitor.status.v1"],accepts=[],publishes=["monitor.incident.v1","notify.send.v1"])
 
 
 def issue(account,ttl):
@@ -298,7 +301,7 @@ def logout(key=Depends(admin)):
 
 
 @app.post("/api/notifications/test/{channel}")
-async def test_notification(channel:Literal["Desk","Telegram","Email"],key=Depends(admin)):
+async def test_notification(channel:Literal["Desk","Telegram","Email","Notify"],key=Depends(admin)):
     try:
         if channel=="Desk":
             await asyncio.to_thread(notifications.desk)

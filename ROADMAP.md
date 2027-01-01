@@ -1,5 +1,7 @@
 # Bazaltix Monitor · Roadmap
 
+0.3.0 · Прямая доставка событий в Notify и проверка канала.
+
 0.2.0 · Окна обслуживания, проверка уведомлений, повтор доставки и связь с Desk.
 
 [README](README.md) · [English](#english) · [Bazaltix](https://github.com/pvtarget-glitch/Bazaltix-Foundation/blob/main/CATALOG.md)

@@ -1,8 +1,12 @@
 # Bazaltix Monitor
 
-**0.2.0 · Предварительная версия** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE)
+**0.3.0 · Предварительная версия** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE)
 
 Локальная панель доступности сервисов. Один контейнер, SQLite и русскоязычный интерфейс. Работает самостоятельно, без облака, Docker Socket и других продуктов Bazaltix.
+
+## Оповещения через [Notify](https://github.com/pvtarget-glitch/Bazaltix-Notify)
+
+Создайте источник Monitor в Notify 0.2.0, добавьте получателя и правило со звёздочкой или отдельные правила service.down, service.up, service.tls и service.test. В .env Monitor задайте NOTIFY_URL=http://127.0.0.1:8170 и NOTIFY_KEY с ключом этого источника. Выполните `./setup.sh`. В разделе каналов нажмите «Проверить Notify» и проверьте историю доставки. В сообщение входят название проверки и её результат. Прямые Telegram и SMTP продолжают работать независимо.
 
 ## Установка на Linux
 
@@ -76,8 +80,10 @@ python3 -m unittest -q
 
 ## English
 
+Monitor 0.3.0 can send outage, recovery, TLS and test events directly to Notify using NOTIFY_URL and NOTIFY_KEY.
+
 Monitor 0.2.0 adds local-time maintenance windows, channel tests, retries and opt-in Desk tickets. Pair with Desk 0.6.0 via Hub 0.12.1 or set matching DESK_KEY and MONITOR_KEY plus DESK_URL in Monitor. Test the connection and enable routing per check.
 
-Bazaltix Monitor 0.2.0 is a standalone Linux uptime monitor with a Russian UI. Run ./setup.sh with Docker Compose v2 and OpenSSL. Sign in at http://127.0.0.1:8150 with the generated password. Keep .env private. The container uses host networking and only binds to loopback. Grant access only to trusted administrators.
+Bazaltix Monitor 0.3.0 is a standalone Linux uptime monitor with a Russian UI. Run ./setup.sh with Docker Compose v2 and OpenSSL. Sign in at http://127.0.0.1:8150 with the generated password. Keep .env private. The container uses host networking and only binds to loopback. Grant access only to trusted administrators.
 
 Check HTTP(S), TCP or DNS, review latency and incidents, and optionally configure Telegram or TLS email in .env. Samples expire after 30 days and events after 90 days. The unauthenticated /status page shows only explicitly published services. Hub integration is optional.
