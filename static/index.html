@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru" data-bz="monitor"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bazaltix Monitor</title><link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/static/style.css"><script defer src="/static/app.js"></script>
+</head><body>
+<header><div class="wrap row"><img src="/logo.svg" width="32" height="32" alt=""><b>Bazaltix Monitor</b><small id="version"></small><span class="push"></span><button id="theme" title="Сменить тему">Светлая</button><button id="logout" hidden>Выйти</button></div></header>
+<main class="wrap">
+<form id="login" class="bz-card" hidden><div class="pulse">⌁</div><h1>Вход в Monitor</h1><p>Панель администратора</p>
+<label>Пароль<input required type="password" name="password" autocomplete="current-password"></label>
+<button class="primary">Войти</button><a href="/status">Статус сервисов ↗</a></form>
+<section id="dashboard" hidden>
+<div class="row lead"><div><h1 id="title">Обзор сервисов</h1><small id="updated"></small></div>
+<div class="push row" id="tools"><button id="discover">Найти Bazaltix</button><button class="primary" id="add">＋ Добавить</button></div></div>
+<div id="metrics"></div>
+<nav id="tabs" class="row"><button id="all" class="active">Проверки</button><button id="issues">Журнал событий</button><button id="channels">Уведомления</button><a href="/status" target="_blank" rel="noopener" class="push">Страница статуса ↗</a></nav>
+<div class="row" id="filters"><input id="query" type="search" placeholder="Поиск сервиса" aria-label="Поиск сервиса"><select id="filter" aria-label="Состояние"><option value="">Все состояния</option><option value="up">Доступны</option><option value="warning">Нестабильны</option><option value="down">Недоступны</option><option value="paused">Обслуживание</option><option value="unknown">Нет данных</option></select><small class="push">Последние 60 проверок</small></div>
+<div id="list"></div></section>
+</main>
+<dialog id="modal" class="bz-card"><div class="row"><h2 id="heading"></h2><button class="push" id="close" aria-label="Закрыть">✕</button></div><div id="body"></div><p id="error" role="alert"></p></dialog>
+<div id="notice" role="status" hidden></div></body></html>
