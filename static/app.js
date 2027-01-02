@@ -128,6 +128,12 @@ async function load(){
   $('version').textContent=publicView?'':'v'+data.version
   $('updated').textContent='Обновлено '+stamp(data.time)
   render()
+  const match=location.hash.match(/^#monitor=(\d+)$/)
+  if(match&&!publicView){
+    history.replaceState(null,'','/')
+    const service=data.items.find(s=>s.id===Number(match[1]))
+    if(service)await detail(service)
+  }
 }
 for(const t of ['all','issues','channels'])$(t).onclick=()=>{
   $(tab).classList.remove('active');tab=t;$(tab).classList.add('active');render()
